@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Focus Shield — YouTube & TikTok",
+  "version": "3.0.0",
+  "description": "Chế độ Chỉ Tìm Kiếm cho YouTube, Cổng Mục Đích, Bộ lọc Kép chống hoạt hình AI và khóa TikTok đồng bộ với Focus Pro.",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.tiktok.com/*",
+    "http://127.0.0.1:49215/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["schedule_logic.js", "filter_logic.js", "youtube_shield.js"],
+      "css": ["youtube_shield.css"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["youtube_meta_bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.tiktok.com/*"],
+      "js": ["schedule_logic.js", "tiktok_shield.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Focus Shield"
+  }
+}

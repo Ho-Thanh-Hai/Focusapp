@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="Focus app/Focus app.vcxproj" Id="9b036464-7f0b-4d0a-bd68-81312fe47a9c" />
+</Solution>

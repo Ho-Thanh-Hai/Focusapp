@@ -1,0 +1,28 @@
+# Build artifacts
+x64/
+Win32/
+Debug/
+Release/
+.vs/
+Focus app/x64/
+Focus app/Focus app/
+*.obj
+*.pdb
+*.ilk
+*.ipdb
+*.iobj
+*.tlog
+*.log
+*.idb
+*.recipe
+*.user
+*.FileListAbsolute.txt
+Focus app/Focus app_backup.cpp
+
+# Local runtime user data
+config.ini
+tasks.txt
+schedules.txt
+log.txt
+blacklist.txt
+whitelist.txt
