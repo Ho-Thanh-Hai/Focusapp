@@ -28,11 +28,12 @@ function detectBrowserName() {
 }
 
 async function syncOnce(extraEvent = null) {
-  const stored = await chrome.storage.local.get(['focusPolicy']);
+  const stored = await chrome.storage.local.get(['focusPolicy', 'workProfile']);
   let cached = stored.focusPolicy || { ...DEFAULT_POLICY };
 
   const payload = {
     browser: detectBrowserName(),
+    workProfile: Boolean(stored.workProfile),
     visibleTitle: (Date.now() - latestVisibleTs < 5000) ? latestVisibleYtTitle : ''
   };
   if (extraEvent) {
@@ -74,12 +75,28 @@ async function syncOnce(extraEvent = null) {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
-  if (msg.type === 'REPORT_YT_TITLE') {
+  if (msg.type === 'REPORT_YT_TITLE' || msg.type === 'REPORT_SOCIAL_TITLE') {
     if (msg.title) {
       latestVisibleYtTitle = String(msg.title);
       latestVisibleTs = Date.now();
     }
     syncOnce().then((policy) => sendResponse({ ok: true, policy }));
+    return true;
+  }
+
+  if (msg.type === 'SET_WORK_PROFILE') {
+    chrome.storage.local.get(['focusPolicy']).then(async (res) => {
+      const policy = res.focusPolicy || DEFAULT_POLICY;
+      const eff = globalThis.FocusSchedule.computeEffectivePolicy(policy);
+      if (eff.locked) {
+        sendResponse({ ok: false, error: 'Chỉ đổi được Profile Công Việc khi ở ngoài Giờ Khóa.' });
+        return;
+      }
+      const next = Boolean(msg.enabled);
+      await chrome.storage.local.set({ workProfile: next });
+      await syncOnce();
+      sendResponse({ ok: true, workProfile: next });
+    });
     return true;
   }
 
@@ -98,10 +115,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'GET_STATUS') {
-    chrome.storage.local.get(['focusPolicy', 'ytIntent']).then((res) => {
+    chrome.storage.local.get(['focusPolicy', 'ytIntent', 'workProfile']).then((res) => {
       const policy = res.focusPolicy || DEFAULT_POLICY;
       const effective = globalThis.FocusSchedule.computeEffectivePolicy(policy);
-      sendResponse({ policy, effective, ytIntent: res.ytIntent || null });
+      sendResponse({ policy, effective, ytIntent: res.ytIntent || null, workProfile: Boolean(res.workProfile) });
     });
     return true;
   }

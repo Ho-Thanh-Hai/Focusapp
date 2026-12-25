@@ -111,9 +111,26 @@ inline bool IsExtensionMgmtTitle(const std::wstring& rawTitle) {
     return norm == L"extensions" || norm == L"tiện ích" || norm == L"tiện ích mở rộng" || norm == L"add-ons manager";
 }
 
+inline bool IsYouTubeStudioTitle(const std::wstring& rawTitle) {
+    return ToLowerW(rawTitle).find(L"youtube studio") != std::wstring::npos;
+}
+
+inline bool IsWorkSocialTabTitle(const std::wstring& rawTitle, std::wstring& outPlatform) {
+    std::wstring lower = ToLowerW(rawTitle);
+    if (lower.find(L"tiktok") != std::wstring::npos) {
+        outPlatform = L"TikTok";
+        return true;
+    }
+    if (lower.find(L"meta business suite") != std::wstring::npos || lower.find(L"facebook") != std::wstring::npos) {
+        outPlatform = L"Facebook";
+        return true;
+    }
+    return false;
+}
+
 inline bool IsHardBlockedTitle(const std::wstring& lowerTitle, std::wstring& outMatched) {
     static const wchar_t* hardTerms[] = {
-        L"tiktok", L"tu tiên", L"xuyên không", L"trọng sinh", L"mạt thế",
+        L"tu tiên", L"xuyên không", L"trọng sinh", L"mạt thế",
         L"tóm tắt phim", L"review phim", L"thuyết minh", L"hoạt hình ai",
         L"hoạt hình 3d", L"mèo ai", L"cổ tích ai", L"full bộ", L"trọn bộ",
         L"donghua", L"#shorts", L"brainrot", L"movie recap", L"anime recap"
@@ -241,8 +258,9 @@ public:
         HWND hMiniWindow,
         bool inLockedSchedule = false,
         bool extAlive = false,
-        const std::wstring& extVisibleYtTitleRaw = L"",
-        ULONGLONG extTitleAgeMs = 9999999ULL)
+        const std::wstring& extVisibleTitleRaw = L"",
+        ULONGLONG extTitleAgeMs = 9999999ULL,
+        bool extWorkProfile = false)
     {
         BlockEvaluation ev;
         // Đệm an toàn 25 giây đầu sau khi Windows boot để tuyệt đối không gửi phím lúc khởi động
@@ -279,7 +297,7 @@ public:
             return ev;
         }
 
-        // 2. Từ khóa cứng Cấp 1 (TikTok / hoạt hình AI / review phim) — chặn trước cả Whitelist
+        // 2. Từ khóa cứng Cấp 1 (hoạt hình AI / review phim) — chặn trước cả Whitelist
         std::wstring hardKw;
         if (IsHardBlockedTitle(lowerTitle, hardKw)) {
             ev.matched = true;
@@ -291,43 +309,51 @@ public:
             return ev;
         }
 
-        // 3. YouTube trên trình duyệt: chỉ cho phép Chrome/Cốc Cốc khi có Extension gửi nhịp tim xác thực
-        bool isYouTubeTab = isBrowser && IsYouTubeTabTitle(windowTitle);
-        if (isYouTubeTab) {
+        // Helper: kiểm tra tiêu đề tab có được Extension trên Chrome/Cốc Cốc xác thực hay không
+        auto isVouchedByExt = [&](bool requireWorkProfile) -> bool {
             bool isSupportedBrowser = (procName == L"chrome.exe" || procName == L"coccoc.exe");
-            bool vouched = false;
+            if (!isSupportedBrowser || !extAlive || (requireWorkProfile && !extWorkProfile)) return false;
+
+            std::wstring normWin = NormalizeTabTitle(windowTitle);
+            std::wstring normExt = NormalizeTabTitle(extVisibleTitleRaw);
+            bool titleMatched = !normExt.empty() && extTitleAgeMs < 5000 &&
+                (normWin == normExt || (normExt.size() >= 4 && normWin.find(normExt) != std::wstring::npos) || (normWin.size() >= 4 && normExt.find(normWin) != std::wstring::npos));
+
             ULONGLONG now = GetTickCount64();
-
-            if (isSupportedBrowser && extAlive) {
-                std::wstring normWin = NormalizeTabTitle(windowTitle);
-                std::wstring normExt = NormalizeTabTitle(extVisibleYtTitleRaw);
-                if (!normExt.empty() && extTitleAgeMs < 5000 &&
-                    (normWin == normExt || (normExt.size() >= 4 && normWin.find(normExt) != std::wstring::npos) || (normWin.size() >= 4 && normExt.find(normWin) != std::wstring::npos))) {
-                    vouched = true;
-                }
-            }
-
             std::lock_guard<std::mutex> lock(m_listMutex);
-            if (isSupportedBrowser && extAlive) {
-                if (vouched) {
-                    m_ytUnvouchedSince.erase(hForeground);
-                    return ev; // Extension đang bảo vệ tab này -> để Extension lọc chi tiết
-                }
-                auto it = m_ytUnvouchedSince.find(hForeground);
-                if (it == m_ytUnvouchedSince.end()) {
-                    m_ytUnvouchedSince[hForeground] = now;
-                    return ev; // Ân hạn 2.5s cho tab mới tải xong
-                }
-                if (now - it->second < 2500) {
-                    return ev;
-                }
+            if (titleMatched) {
+                m_ytUnvouchedSince.erase(hForeground);
+                return true;
             }
+            auto it = m_ytUnvouchedSince.find(hForeground);
+            if (it == m_ytUnvouchedSince.end()) {
+                m_ytUnvouchedSince[hForeground] = now;
+                return true; // Ân hạn 2.5s cho tab mới tải xong
+            }
+            return (now - it->second) < 2500;
+        };
 
-            // Mất nhịp tim Extension, mở Ẩn danh thiếu Extension, hoặc trình duyệt khác -> khóa cứng!
+        // 3a. YouTube / YouTube Studio trên trình duyệt: cần Extension sống trên Chrome/Cốc Cốc
+        bool isYouTubeTab = isBrowser && (IsYouTubeTabTitle(windowTitle) || IsYouTubeStudioTitle(windowTitle));
+        if (isYouTubeTab) {
+            if (isVouchedByExt(false)) return ev;
             ev.matched = true;
             ev.isBrowser = true;
             ev.targetHwnd = hForeground;
             ev.matchedKeyword = L"YouTube thiếu Extension bảo vệ";
+            ev.windowTitle = windowTitle;
+            ev.processName = procName;
+            return ev;
+        }
+
+        // 3b. TikTok / Facebook / Meta Business Suite: CHỈ cho phép khi Extension báo đang ở Profile Công Việc
+        std::wstring socialPlatform;
+        if (isBrowser && IsWorkSocialTabTitle(windowTitle, socialPlatform)) {
+            if (isVouchedByExt(true)) return ev;
+            ev.matched = true;
+            ev.isBrowser = true;
+            ev.targetHwnd = hForeground;
+            ev.matchedKeyword = socialPlatform;
             ev.windowTitle = windowTitle;
             ev.processName = procName;
             return ev;
@@ -346,7 +372,7 @@ public:
         ULONGLONG now = GetTickCount64();
         for (size_t i = 0; i < m_blacklistLower.size(); ++i) {
             const auto& kwLower = m_blacklistLower[i];
-            if (kwLower == L"youtube" && isBrowser) continue; // Đã xử lý ở bước 3
+            if (isBrowser && (kwLower == L"youtube" || kwLower == L"tiktok" || kwLower == L"facebook")) continue; // Đã xử lý ở bước 3a/3b
             if (lowerTitle.find(kwLower) != std::wstring::npos) {
                 // Không cho phép "Tha 5 phút" khi đang trong Khung Giờ Khóa cứng
                 if (!inLockedSchedule) {

@@ -827,10 +827,11 @@ void EvaluateDistractionNow() {
 
     ULONGLONG lastBeatMs = 9999999ULL, titleAgeMs = 9999999ULL;
     std::wstring extTitle;
-    g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs);
+    bool extWorkProfile = false;
+    g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
     bool extAlive = (lastBeatMs < 5500);
 
-    SafeBlocker::BlockEvaluation ev = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, inSched, extAlive, extTitle, titleAgeMs);
+    SafeBlocker::BlockEvaluation ev = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, inSched, extAlive, extTitle, titleAgeMs, extWorkProfile);
     if (!ev.matched) {
         if (g_graceActive) {
             g_graceActive = false;
@@ -1666,7 +1667,8 @@ void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
 
     ULONGLONG lastBeatMs = 9999999ULL, titleAgeMs = 9999999ULL;
     std::wstring extTitle;
-    g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs);
+    bool extWorkProfile = false;
+    g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
     bool extOk = (lastBeatMs < 5500);
     D2D1_RECT_F extBadge = D2D1::RectF(534.0f + ox, 126, 708.0f + ox, 154);
     D2D1_COLOR_F eCol = extOk ? D2DUI::COL_GREEN : D2DUI::COL_AMBER;
@@ -2667,9 +2669,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 g_graceActive = false;
                 ULONGLONG lastBeatMs = 9999999ULL, titleAgeMs = 9999999ULL;
                 std::wstring extTitle;
-                g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs);
+                bool extWorkProfile = false;
+                g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
                 bool extAlive = (lastBeatMs < 5500);
-                SafeBlocker::BlockEvaluation cur = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, g_schedStatus.locked, extAlive, extTitle, titleAgeMs);
+                SafeBlocker::BlockEvaluation cur = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, g_schedStatus.locked, extAlive, extTitle, titleAgeMs, extWorkProfile);
                 if (cur.matched) {
                     if (g_blocker.DispatchBlock(cur, g_settings.totalViolations + 1)) {
                         g_settings.totalViolations++;
@@ -3028,6 +3031,17 @@ int RunSelfTests() {
         return fail("FAIL: IsYouTubeTabTitle coccoc\n");
     if (SafeBlocker::IsYouTubeTabTitle(L"How YouTube Algorithm Works - Google Chrome"))
         return fail("FAIL: false positive on blog mentioning YouTube\n");
+    if (!SafeBlocker::IsYouTubeStudioTitle(L"Channel dashboard - YouTube Studio - Google Chrome"))
+        return fail("FAIL: IsYouTubeStudioTitle\n");
+    std::wstring plat;
+    if (!SafeBlocker::IsWorkSocialTabTitle(L"Meta Business Suite - Google Chrome", plat) || plat != L"Facebook")
+        return fail("FAIL: IsWorkSocialTabTitle Meta Business Suite\n");
+    if (!SafeBlocker::IsWorkSocialTabTitle(L"TikTok Studio - Google Chrome", plat) || plat != L"TikTok")
+        return fail("FAIL: IsWorkSocialTabTitle TikTok Studio\n");
+    if (!LocalBridge::ExtractJsonBool("{\"workProfile\":true}", "workProfile"))
+        return fail("FAIL: ExtractJsonBool true\n");
+    if (LocalBridge::ExtractJsonBool("{\"workProfile\":false}", "workProfile"))
+        return fail("FAIL: ExtractJsonBool false\n");
 
     // 5. Tier-1 hard block keywords
     std::wstring matched;

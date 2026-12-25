@@ -5,6 +5,7 @@ const path = require('node:path');
 const extDir = path.resolve(__dirname, '..');
 const { evaluateScheduleAt, computeEffectivePolicy } = require(path.join(extDir, 'schedule_logic.js'));
 const { classifyYouTubeVideo } = require(path.join(extDir, 'filter_logic.js'));
+const { isYouTubeStudioUrl, classifyTikTokUrl, classifyFacebookUrl } = require(path.join(extDir, 'social_work_logic.js'));
 
 // 1. Validate manifest.json
 const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
@@ -61,5 +62,27 @@ const allowCases = [
 for (const c of allowCases) {
   assert.equal(classifyYouTubeVideo(c).action, 'allow', `Expected allow for: ${c.title}`);
 }
+
+// 4. Work Profile classifier tests (YouTube Studio, TikTok, Facebook)
+assert.equal(isYouTubeStudioUrl('https://studio.youtube.com/channel/UC123'), true);
+assert.equal(isYouTubeStudioUrl('https://www.youtube.com/watch?v=1'), false);
+
+// Personal profile always hard-blocks TikTok & Facebook
+assert.equal(classifyTikTokUrl('https://www.tiktok.com/tiktokstudio', false).action, 'hard_block');
+assert.equal(classifyFacebookUrl('https://business.facebook.com/', false).action, 'hard_block');
+
+// Work profile allows Studio/Business, blocks feeds, gates specific links
+assert.equal(classifyTikTokUrl('https://www.tiktok.com/tiktokstudio/upload', true).action, 'allow');
+assert.equal(classifyTikTokUrl('https://ads.tiktok.com/i18n/dashboard', true).action, 'allow');
+assert.equal(classifyTikTokUrl('https://www.tiktok.com/foryou', true).action, 'hard_block');
+assert.equal(classifyTikTokUrl('https://www.tiktok.com/', true).action, 'hard_block');
+assert.equal(classifyTikTokUrl('https://www.tiktok.com/@mychannel/video/123', true).action, 'intent_gate');
+
+assert.equal(classifyFacebookUrl('https://business.facebook.com/latest/home', true).action, 'allow');
+assert.equal(classifyFacebookUrl('https://adsmanager.facebook.com/adsmanager', true).action, 'allow');
+assert.equal(classifyFacebookUrl('https://www.facebook.com/', true).action, 'hard_block');
+assert.equal(classifyFacebookUrl('https://www.facebook.com/reel/123', true).action, 'hard_block');
+assert.equal(classifyFacebookUrl('https://www.facebook.com/watch', true).action, 'hard_block');
+assert.equal(classifyFacebookUrl('https://www.facebook.com/mybusinesspage', true).action, 'intent_gate');
 
 console.log('ALL EXTENSION TESTS PASSED');

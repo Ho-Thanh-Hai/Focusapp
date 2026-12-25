@@ -244,6 +244,12 @@
 
   function evaluatePage() {
     effective = globalThis.FocusSchedule.computeEffectivePolicy(currentPolicy);
+    // Allow YouTube Studio freely (no Search-Only hiding, no Intent Gate), only keep title vouching active.
+    if (location.hostname.toLowerCase() === 'studio.youtube.com') {
+      document.documentElement.setAttribute('data-focus-shield', 'free');
+      removeOverlay();
+      return;
+    }
     applyDomLockAttr();
 
     if (!effective.locked) {

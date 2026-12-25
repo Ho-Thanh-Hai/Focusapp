@@ -126,6 +126,17 @@ inline std::string ExtractJsonString(const std::string& json, const char* key) {
     return out;
 }
 
+inline bool ExtractJsonBool(const std::string& json, const char* key) {
+    std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return false;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return false;
+    pos = json.find_first_not_of(" \t\r\n", pos + 1);
+    if (pos == std::string::npos) return false;
+    return json.compare(pos, 4, "true") == 0;
+}
+
 class BridgeServer {
 public:
     using ViolationCallback = std::function<void()>;
@@ -230,12 +241,13 @@ public:
         m_policyJson = os.str();
     }
 
-    void GetExtensionHealth(ULONGLONG& outLastBeatMsAgo, std::wstring& outVisibleYtTitleRaw, ULONGLONG& outTitleAgeMs) {
+    void GetExtensionHealth(ULONGLONG& outLastBeatMsAgo, std::wstring& outVisibleTitleRaw, ULONGLONG& outTitleAgeMs, bool& outWorkProfile) {
         ULONGLONG now = GetTickCount64();
         std::lock_guard<std::mutex> lock(m_mutex);
         outLastBeatMsAgo = (m_lastHeartbeatTick == 0) ? 9999999ULL : (now - m_lastHeartbeatTick);
-        outVisibleYtTitleRaw = m_lastVisibleYtTitle;
+        outVisibleTitleRaw = m_lastVisibleYtTitle;
         outTitleAgeMs = (m_lastVisibleTitleTick == 0) ? 9999999ULL : (now - m_lastVisibleTitleTick);
+        outWorkProfile = (m_lastWorkProfileTick != 0 && (now - m_lastWorkProfileTick) < 5500) && m_lastWorkProfile;
     }
 
 private:
@@ -325,6 +337,10 @@ private:
                     m_lastVisibleYtTitle = Storage::Utf8ToWide(visTitle);
                     m_lastVisibleTitleTick = now;
                 }
+                if (body.find("\"workProfile\"") != std::string::npos) {
+                    m_lastWorkProfile = ExtractJsonBool(body, "workProfile");
+                    m_lastWorkProfileTick = now;
+                }
 
                 std::string evt = ExtractJsonString(body, "event");
                 if (!evt.empty()) {
@@ -371,6 +387,8 @@ private:
     ULONGLONG m_lastHeartbeatTick = 0;
     std::wstring m_lastVisibleYtTitle;
     ULONGLONG m_lastVisibleTitleTick = 0;
+    bool m_lastWorkProfile = false;
+    ULONGLONG m_lastWorkProfileTick = 0;
     ViolationCallback m_onViolation;
 };
 

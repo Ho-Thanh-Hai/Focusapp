@@ -1,14 +1,16 @@
-chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (resp) => {
-  const badge = document.getElementById('status-badge');
-  const bridge = document.getElementById('bridge-status');
-  const remain = document.getElementById('remain-text');
-  const intentEl = document.getElementById('intent-text');
+const badge = document.getElementById('status-badge');
+const bridge = document.getElementById('bridge-status');
+const remain = document.getElementById('remain-text');
+const intentEl = document.getElementById('intent-text');
+const workToggle = document.getElementById('work-toggle');
+const workDesc = document.getElementById('work-desc');
+const workErr = document.getElementById('work-err');
 
-  if (chrome.runtime.lastError || !resp) {
+function render(resp) {
+  if (!resp) {
     bridge.textContent = 'Không kết nối';
     return;
   }
-
   const eff = resp.effective || {};
   badge.textContent = eff.locked ? '🔒 Đang khóa' : '🔓 Tự do';
   badge.className = 'badge ' + (eff.locked ? 'lock' : 'free');
@@ -28,4 +30,31 @@ chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (resp) => {
   } else {
     intentEl.textContent = 'Chưa mở';
   }
+
+  workToggle.checked = Boolean(resp.workProfile);
+  workToggle.disabled = Boolean(eff.locked);
+  if (eff.locked) {
+    workDesc.textContent = '🔒 Chỉ bật/tắt được khi ở ngoài Giờ Khóa.';
+  } else {
+    workDesc.textContent = 'Mở tự do YT Studio, TikTok Studio & Meta Business Suite; vẫn khóa cứng bảng tin giải trí.';
+  }
+}
+
+chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (resp) => {
+  if (chrome.runtime.lastError) {
+    bridge.textContent = 'Không kết nối';
+    return;
+  }
+  render(resp);
+});
+
+workToggle.addEventListener('change', () => {
+  workErr.textContent = '';
+  const desired = workToggle.checked;
+  chrome.runtime.sendMessage({ type: 'SET_WORK_PROFILE', enabled: desired }, (resp) => {
+    if (chrome.runtime.lastError || !resp?.ok) {
+      workToggle.checked = !desired;
+      workErr.textContent = resp?.error || 'Không thể thay đổi trạng thái.';
+    }
+  });
 });

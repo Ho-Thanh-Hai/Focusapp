@@ -7,6 +7,7 @@
   "host_permissions": [
     "*://*.youtube.com/*",
     "*://*.tiktok.com/*",
+    "*://*.facebook.com/*",
     "http://127.0.0.1:49215/*"
   ],
   "background": {
@@ -26,8 +27,8 @@
       "run_at": "document_start"
     },
     {
-      "matches": ["*://*.tiktok.com/*"],
-      "js": ["schedule_logic.js", "tiktok_shield.js"],
+      "matches": ["*://*.tiktok.com/*", "*://*.facebook.com/*"],
+      "js": ["schedule_logic.js", "social_work_logic.js", "social_shield.js"],
       "run_at": "document_start"
     }
   ],
