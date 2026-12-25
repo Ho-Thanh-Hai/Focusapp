@@ -273,8 +273,10 @@ int g_kwCaret = 0;
 float g_kwCaretBlink = 0.0f;
 bool g_inputKwFocused = false;
 
-// 144Hz Spring Physics Animation State
+// 90Hz Spring Physics Animation State
 bool g_animActive = false;
+bool g_forceMainRender = false;
+bool g_forceIslRender = false;
 std::chrono::steady_clock::time_point g_lastFrameTime;
 
 // g_spTabPos is the unified physical slider (0.0f -> 1.0f -> 2.0f) that moves BOTH the tab nav pill AND the page carousel!
@@ -352,12 +354,8 @@ inline float PxToDip(int px, UINT dpi) {
 }
 
 int DetectTargetRefreshHz() {
-    DEVMODEW dm = {};
-    dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 144) {
-        return (int)dm.dmDisplayFrequency;
-    }
-    return 144;
+    // Cap at 90 FPS to keep CPU/GPU usage low and tab switching smooth without DWM stutter.
+    return 90;
 }
 
 void AddTrayIcon(HWND hwnd) {
@@ -390,6 +388,8 @@ void RestoreMainWindow() {
 
 void WakeAnimations() {
     g_animActive = true;
+    g_forceMainRender = true;
+    g_forceIslRender = true;
 }
 
 // ================= EMERGENCY PANIC STOP =================
@@ -876,14 +876,15 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
     EvaluateDistractionNow();
 }
 
-// ================= 144Hz SPRING PHYSICS ENGINE =================
-bool StepAllAnimations(float dt) {
+// ================= 90Hz SPRING PHYSICS ENGINE =================
+bool StepAllAnimations(float dt, bool& outMainDirty, bool& outIslDirty) {
     bool moving = false;
+    bool islMoving = false;
 
-    // 1. Unified 144Hz Tab Carousel Spring (critically damped, smooth & snappy)
-    moving |= g_spTabPos.Step((float)g_currentTab, 380.0f, 38.0f, dt);
+    // 1. Snappy tab indicator pill spring (single-page render eliminates dual-page carousel overdraw)
+    moving |= g_spTabPos.Step((float)g_currentTab, 420.0f, 42.0f, dt);
 
-    // Smooth Glowing Caret Blinking at 144Hz
+    // Smooth Glowing Caret Blinking
     if (g_inputTaskFocused) {
         g_caretBlink = fmodf(g_caretBlink + dt * 2.8f, 2.0f);
         moving = true;
@@ -899,7 +900,9 @@ bool StepAllAnimations(float dt) {
 
     int modeIdx = (g_settings.timerMode == TimerMode::Pomodoro) ? 0 : (g_settings.timerMode == TimerMode::Continuous ? 1 : 2);
     moving |= g_spModeX.Step(166.0f + modeIdx * 142.0f, 460.0f, 40.0f, dt);
-    moving |= g_spRingProgress.Step(ComputeTargetRingProgress(), 220.0f, 26.0f, dt);
+    bool ringMoved = g_spRingProgress.Step(ComputeTargetRingProgress(), 220.0f, 26.0f, dt);
+    moving |= ringMoved;
+    islMoving |= ringMoved;
     moving |= g_spOverlayAlpha.Step((g_showStartupOverlay || g_showExitOverlay || g_showEmergencyOverlay) ? 1.0f : 0.0f, 380.0f, 38.0f, dt);
 
     moving |= g_spAutoStart.Step(g_autoStartEnabled ? 1.0f : 0.0f, 480.0f, 38.0f, dt);
@@ -930,6 +933,7 @@ bool StepAllAnimations(float dt) {
     if (g_isBreathing) {
         g_breathCycleSec = fmodf(g_breathCycleSec + dt, 19.0f);
         moving = true;
+        islMoving = true;
     } else if (g_isFocusing && g_settings.timerMode == TimerMode::Continuous) {
         g_continuousSweepAngle = fmodf(g_continuousSweepAngle + dt * 0.45f, 1.0f);
         moving = true;
@@ -941,8 +945,9 @@ bool StepAllAnimations(float dt) {
         int elMs = (int)std::chrono::duration_cast<std::chrono::milliseconds>(now - g_alertStartTime).count();
         if (elMs >= g_alertDurationMs) {
             g_islandAlertActive = false;
+            islMoving = true;
         } else if (g_alertKind == AlertKind::GraceWarning) {
-            moving = true;
+            islMoving = true;
         }
     }
 
@@ -957,7 +962,6 @@ bool StepAllAnimations(float dt) {
         targetW = 378.0f; targetH = 118.0f; targetR = 26.0f; targetY = 2.0f; targetOp = 1.0f;
     }
 
-    bool islMoving = false;
     islMoving |= g_spIslW.Step(targetW, 340.0f, 29.0f, dt);
     islMoving |= g_spIslH.Step(targetH, 340.0f, 29.0f, dt);
     islMoving |= g_spIslR.Step(targetR, 340.0f, 29.0f, dt);
@@ -980,6 +984,8 @@ bool StepAllAnimations(float dt) {
         ShowWindow(g_hIslandWnd, SW_HIDE);
     }
 
+    outMainDirty = moving;
+    outIslDirty = islMoving;
     return moving || islMoving;
 }
 
@@ -2082,22 +2088,14 @@ void RenderMainScene(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br) {
     br->SetColor(D2DUI::COL_BORDER);
     rt->DrawLine(D2D1::Point2F(28, 98), D2D1::Point2F(732, 98), br, 1.0f);
 
-    // ================= 144Hz PURE DIRECT2D CAROUSEL TRACK =================
+    // ================= SINGLE-PAGE DIRECT2D CONTENT (NO OVERDRAW) =================
     D2D1_RECT_F pageClip = D2D1::RectF(24.0f, 100.0f, 736.0f, 612.0f);
     rt->PushAxisAlignedClip(pageClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-    for (int i = 0; i < 4; ++i) {
-        float diff = (float)i - g_spTabPos.value;
-        if (fabsf(diff) < 1.15f) {
-            float ox = diff * 712.0f;
-            float alpha = std::clamp(1.0f - fabsf(diff) * 0.72f, 0.0f, 1.0f);
-            bool canHit = (i == g_currentTab) && (fabsf(diff) < 0.25f);
-            if (i == 0) RenderTab0(rt, br, ox, alpha, canHit);
-            else if (i == 1) RenderTab1(rt, br, ox, alpha, canHit);
-            else if (i == 2) RenderTab2(rt, br, ox, alpha, canHit);
-            else if (i == 3) RenderTab3(rt, br, ox, alpha, canHit);
-        }
-    }
+    if (g_currentTab == 0) RenderTab0(rt, br, 0.0f, 1.0f, true);
+    else if (g_currentTab == 1) RenderTab1(rt, br, 0.0f, 1.0f, true);
+    else if (g_currentTab == 2) RenderTab2(rt, br, 0.0f, 1.0f, true);
+    else if (g_currentTab == 3) RenderTab3(rt, br, 0.0f, 1.0f, true);
 
     rt->PopAxisAlignedClip();
 
@@ -3182,9 +3180,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
                 float dt = std::clamp((float)us / 1000000.0f, 0.0005f, 0.04f);
                 g_lastFrameTime = now;
 
-                g_animActive = StepAllAnimations(dt);
-                RenderMainWindow();
-                RenderIslandWindow();
+                bool mainDirty = false, islDirty = false;
+                g_animActive = StepAllAnimations(dt, mainDirty, islDirty);
+                if (mainDirty || g_forceMainRender) {
+                    g_forceMainRender = false;
+                    RenderMainWindow();
+                }
+                if (islDirty || g_forceIslRender) {
+                    g_forceIslRender = false;
+                    RenderIslandWindow();
+                }
             } else if (hFrameTimer) {
                 long long waitUs = frameIntervalUs - us;
                 LARGE_INTEGER li;
