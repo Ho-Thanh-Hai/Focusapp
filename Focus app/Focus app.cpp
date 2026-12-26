@@ -122,6 +122,7 @@ enum HitId : int {
     HIT_BTN_TECH_SAFE = 87,
     HIT_BTN_EMERGENCY_TIER2 = 88,
     HIT_BTN_OPEN_EXT_DIR = 89,
+    HIT_SCH_COMMIT_NOW = 90,
 
     // Tab 3 (Blocker & Settings)
     HIT_BTN_OPEN_LOG = 40,
@@ -202,10 +203,18 @@ bool g_emergencyAuthorized = false;
 bool g_startupSilent = false;
 HANDLE g_singleInstanceMutex = NULL;
 
-// Schedule Draft Composer
+// Schedule Draft Composer & 15s Undo Grace before Hardcore Lock
 int g_draftStartMin = 7 * 60 + 30;
 int g_draftEndMin = 21 * 60 + 30;
 uint8_t g_draftDayMask = 0x7F;
+std::wstring g_draftStartText = L"07:30";
+int g_draftStartCaret = 5;
+bool g_draftStartFocused = false;
+std::wstring g_draftEndText = L"21:30";
+int g_draftEndCaret = 5;
+bool g_draftEndFocused = false;
+float g_draftCaretBlink = 0.0f;
+ULONGLONG g_lockCommitDeadline = 0; // Non-zero during 15s undo grace after enabling a schedule
 
 // Timer & Session State
 bool g_isFocusing = false;
@@ -442,13 +451,68 @@ std::wstring GenerateEmergencyCode64() {
     return code;
 }
 
+bool IsHardcoreLockActive() {
+    if (!g_schedStatus.locked || g_emergencyAuthorized) return false;
+    if (g_lockCommitDeadline != 0 && GetTickCount64() < g_lockCommitDeadline) return false;
+    return true;
+}
+
+bool ParseHHMMInput(const std::wstring& raw, int& outMinutes) {
+    std::wstring s = SafeBlocker::TrimW(raw);
+    if (s.empty()) return false;
+    int h = -1, m = 0;
+    size_t colon = s.find(L':');
+    if (colon != std::wstring::npos) {
+        std::wstring hs = SafeBlocker::TrimW(s.substr(0, colon));
+        std::wstring ms = SafeBlocker::TrimW(s.substr(colon + 1));
+        if (hs.empty() || ms.empty() || hs.size() > 2 || ms.size() > 2) return false;
+        for (WCHAR c : hs) if (c < L'0' || c > L'9') return false;
+        for (WCHAR c : ms) if (c < L'0' || c > L'9') return false;
+        h = _wtoi(hs.c_str());
+        m = _wtoi(ms.c_str());
+    } else {
+        if (s.size() > 4) return false;
+        for (WCHAR c : s) if (c < L'0' || c > L'9') return false;
+        if (s.size() <= 2) {
+            h = _wtoi(s.c_str());
+            m = 0;
+        } else if (s.size() == 3) {
+            h = s[0] - L'0';
+            m = _wtoi(s.substr(1).c_str());
+        } else {
+            h = _wtoi(s.substr(0, 2).c_str());
+            m = _wtoi(s.substr(2, 2).c_str());
+        }
+    }
+    if (h < 0 || h > 23 || m < 0 || m > 59) return false;
+    outMinutes = h * 60 + m;
+    return true;
+}
+
+void CommitScheduleTimeInputs() {
+    int parsed = 0;
+    if (ParseHHMMInput(g_draftStartText, parsed)) g_draftStartMin = parsed;
+    g_draftStartText = Storage::FormatMinutesHHMM(g_draftStartMin);
+    g_draftStartCaret = (int)g_draftStartText.size();
+
+    if (ParseHHMMInput(g_draftEndText, parsed)) g_draftEndMin = parsed;
+    g_draftEndText = Storage::FormatMinutesHHMM(g_draftEndMin);
+    g_draftEndCaret = (int)g_draftEndText.size();
+}
+
 void SyncBridgePolicy() {
     g_schedStatus = Storage::IsScheduleLockedNow(g_schedules);
+    if (!g_schedStatus.locked) {
+        g_lockCommitDeadline = 0;
+    } else if (g_lockCommitDeadline != 0 && GetTickCount64() >= g_lockCommitDeadline) {
+        g_lockCommitDeadline = 0;
+    }
+    bool hardcore = IsHardcoreLockActive();
     bool isWorkPhase = g_isFocusing && (g_settings.timerMode != TimerMode::Pomodoro || g_pomodoroState == PomodoroState::Work);
-    bool effectiveLocked = !g_emergencyAuthorized && (g_schedStatus.locked || isWorkPhase);
+    bool effectiveLocked = !g_emergencyAuthorized && (hardcore || isWorkPhase);
     g_bridge.UpdatePolicySnapshot(
         effectiveLocked,
-        g_schedStatus.locked && !g_emergencyAuthorized,
+        hardcore,
         g_isFocusing,
         g_schedStatus.remainMinutes,
         g_techSafeMode,
@@ -657,6 +721,9 @@ void SwitchTab(int newTab) {
     g_inputTaskFocused = false;
     g_inputKwFocused = false;
     g_emergInputFocused = false;
+    if (g_draftStartFocused || g_draftEndFocused) CommitScheduleTimeInputs();
+    g_draftStartFocused = false;
+    g_draftEndFocused = false;
     WakeAnimations();
 }
 
@@ -820,7 +887,7 @@ void ToggleAutoStart() {
 
 void EvaluateDistractionNow() {
     if (g_techSafeMode || g_emergencyAuthorized) return;
-    bool inSched = g_schedStatus.locked;
+    bool inSched = IsHardcoreLockActive();
     bool isWorkPhase = g_isFocusing && (g_settings.timerMode != TimerMode::Pomodoro || g_pomodoroState == PomodoroState::Work);
     bool shouldBlock = inSched || isWorkPhase;
     if (!shouldBlock) return;
@@ -872,7 +939,7 @@ void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
             }
         }
     }
-    if (g_techSafeMode || (!g_isFocusing && !g_schedStatus.locked)) return;
+    if (g_techSafeMode || (!g_isFocusing && !IsHardcoreLockActive())) return;
     if (hwnd != GetForegroundWindow()) return;
     EvaluateDistractionNow();
 }
@@ -897,6 +964,13 @@ bool StepAllAnimations(float dt, bool& outMainDirty, bool& outIslDirty) {
     if (g_emergInputFocused) {
         g_emergCaretBlink = fmodf(g_emergCaretBlink + dt * 2.8f, 2.0f);
         moving = true;
+    }
+    if (g_draftStartFocused || g_draftEndFocused) {
+        g_draftCaretBlink = fmodf(g_draftCaretBlink + dt * 2.8f, 2.0f);
+        moving = true;
+    }
+    if (g_lockCommitDeadline != 0) {
+        if (GetTickCount64() < g_lockCommitDeadline) moving = true;
     }
 
     int modeIdx = (g_settings.timerMode == TimerMode::Pomodoro) ? 0 : (g_settings.timerMode == TimerMode::Continuous ? 1 : 2);
@@ -1646,14 +1720,21 @@ void RenderTab1(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
 }
 
 void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float alpha, bool canHit) {
-    bool isLocked = g_schedStatus.locked && !g_emergencyAuthorized;
+    bool isLocked = IsHardcoreLockActive();
+    bool inGrace = g_schedStatus.locked && !g_emergencyAuthorized && g_lockCommitDeadline != 0 && GetTickCount64() < g_lockCommitDeadline;
 
     // 1. Live Schedule Status + Extension Bridge Health Banner
     D2D1_RECT_F banner = D2D1::RectF(36.0f + ox, 112, 724.0f + ox, 168);
-    D2D1_COLOR_F bAccent = isLocked ? D2DUI::COL_RED : D2DUI::COL_GREEN;
+    D2D1_COLOR_F bAccent = isLocked ? D2DUI::COL_RED : (inGrace ? D2DUI::COL_AMBER : D2DUI::COL_GREEN);
     D2DUI::DrawRoundCard(rt, br, banner, 12.0f, D2DUI::WithAlpha(D2DUI::COL_SURFACE, alpha), D2DUI::WithAlpha(bAccent, 0.45f * alpha), 1.2f);
 
-    if (isLocked) {
+    if (inGrace) {
+        int secLeft = (int)((g_lockCommitDeadline - GetTickCount64() + 999) / 1000);
+        WCHAR gBuf[128];
+        swprintf_s(gBuf, L"⏳ Sắp kích hoạt Khóa cứng sau %d giây (%s)", secLeft, g_schedStatus.activeLabel.c_str());
+        D2DUI::DrawTextBox(rt, g_fmtBold.Get(), br, gBuf, D2D1::RectF(52.0f + ox, 118, 520.0f + ox, 142), D2DUI::WithAlpha(D2DUI::COL_AMBER, alpha));
+        D2DUI::DrawTextBox(rt, g_fmtSmall.Get(), br, L"Nếu bấm nhầm, gạt tắt hoặc xóa khung giờ ngay trước khi đếm xong!", D2D1::RectF(52.0f + ox, 142, 520.0f + ox, 162), D2DUI::WithAlpha(D2DUI::COL_TEXT_MUTED, alpha));
+    } else if (isLocked) {
         int h = g_schedStatus.remainMinutes / 60;
         int m = g_schedStatus.remainMinutes % 60;
         WCHAR lBuf[96];
@@ -1665,15 +1746,22 @@ void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
         D2DUI::DrawTextBox(rt, g_fmtSmall.Get(), br, L"Lịch lưu tự động vào schedules.txt • Hỗ trợ khung giờ xuyên đêm", D2D1::RectF(52.0f + ox, 142, 520.0f + ox, 162), D2DUI::WithAlpha(D2DUI::COL_TEXT_MUTED, alpha));
     }
 
-    ULONGLONG lastBeatMs = 9999999ULL, titleAgeMs = 9999999ULL;
-    std::wstring extTitle;
-    bool extWorkProfile = false;
-    g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
-    bool extOk = (lastBeatMs < 75000);
-    D2D1_RECT_F extBadge = D2D1::RectF(534.0f + ox, 126, 708.0f + ox, 154);
-    D2D1_COLOR_F eCol = extOk ? D2DUI::COL_GREEN : D2DUI::COL_AMBER;
-    D2DUI::DrawRoundCard(rt, br, extBadge, 14.0f, D2DUI::WithAlpha(eCol, 0.14f * alpha), D2DUI::WithAlpha(eCol, 0.5f * alpha), 1.0f);
-    D2DUI::DrawTextBox(rt, g_fmtCenterSmall.Get(), br, extOk ? L"● Extension: Sẵn sàng" : L"○ Chưa nối Extension", extBadge, D2DUI::WithAlpha(eCol, alpha));
+    if (inGrace) {
+        D2D1_RECT_F commitBtn = D2D1::RectF(564.0f + ox, 126, 708.0f + ox, 154);
+        if (canHit) PushHit(HIT_SCH_COMMIT_NOW, commitBtn);
+        D2DUI::DrawRoundCard(rt, br, commitBtn, 14.0f, D2DUI::WithAlpha(D2DUI::LerpColor(D2DUI::WithAlpha(D2DUI::COL_RED, 0.2f), D2DUI::COL_RED, GetHover(HIT_SCH_COMMIT_NOW) * 0.5f), alpha), D2DUI::WithAlpha(D2DUI::COL_RED, 0.7f * alpha), 1.0f);
+        D2DUI::DrawTextBox(rt, g_fmtCenterSmall.Get(), br, L"🔒 Khóa ngay", commitBtn, D2DUI::WithAlpha(D2DUI::COL_TEXT, alpha));
+    } else {
+        ULONGLONG lastBeatMs = 9999999ULL, titleAgeMs = 9999999ULL;
+        std::wstring extTitle;
+        bool extWorkProfile = false;
+        g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
+        bool extOk = (lastBeatMs < 75000);
+        D2D1_RECT_F extBadge = D2D1::RectF(534.0f + ox, 126, 708.0f + ox, 154);
+        D2D1_COLOR_F eCol = extOk ? D2DUI::COL_GREEN : D2DUI::COL_AMBER;
+        D2DUI::DrawRoundCard(rt, br, extBadge, 14.0f, D2DUI::WithAlpha(eCol, 0.14f * alpha), D2DUI::WithAlpha(eCol, 0.5f * alpha), 1.0f);
+        D2DUI::DrawTextBox(rt, g_fmtCenterSmall.Get(), br, extOk ? L"● Extension: Sẵn sàng" : L"○ Chưa nối Extension", extBadge, D2DUI::WithAlpha(eCol, alpha));
+    }
 
     // 2. Schedule Composer Card
     D2D1_RECT_F comp = D2D1::RectF(36.0f + ox, 180, 724.0f + ox, 274);
@@ -1702,15 +1790,13 @@ void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
         D2DUI::DrawTextBox(rt, g_fmtCenterBold.Get(), br, lbl, r, D2DUI::WithAlpha(D2DUI::COL_TEXT, cAlpha));
     };
     drawStepBtn(HIT_SCH_START_MINUS, rSM, L"−");
-    D2DUI::DrawRoundCard(rt, br, rSB, 7.0f, D2DUI::WithAlpha(D2DUI::COL_BG, cAlpha), D2DUI::WithAlpha(D2DUI::COL_BORDER, cAlpha), 1.0f);
-    D2DUI::DrawTextBox(rt, g_fmtCenterBold.Get(), br, Storage::FormatMinutesHHMM(g_draftStartMin), rSB, D2DUI::WithAlpha(D2DUI::COL_ACCENT, cAlpha));
+    DrawD2DTextInput(rt, br, g_fmtBold.Get(), rSB, g_draftStartText, L"HH:MM", g_draftStartFocused && !isLocked, g_draftStartCaret, g_draftCaretBlink, cAlpha);
     drawStepBtn(HIT_SCH_START_PLUS, rSP, L"+");
 
     D2DUI::DrawTextBox(rt, g_fmtCenterBold.Get(), br, L"→", D2D1::RectF(182.0f + ox, 214, 212.0f + ox, 244), D2DUI::WithAlpha(D2DUI::COL_TEXT_MUTED, cAlpha));
 
     drawStepBtn(HIT_SCH_END_MINUS, rEM, L"−");
-    D2DUI::DrawRoundCard(rt, br, rEB, 7.0f, D2DUI::WithAlpha(D2DUI::COL_BG, cAlpha), D2DUI::WithAlpha(D2DUI::COL_BORDER, cAlpha), 1.0f);
-    D2DUI::DrawTextBox(rt, g_fmtCenterBold.Get(), br, Storage::FormatMinutesHHMM(g_draftEndMin), rEB, D2DUI::WithAlpha(D2DUI::COL_ACCENT, cAlpha));
+    DrawD2DTextInput(rt, br, g_fmtBold.Get(), rEB, g_draftEndText, L"HH:MM", g_draftEndFocused && !isLocked, g_draftEndCaret, g_draftCaretBlink, cAlpha);
     drawStepBtn(HIT_SCH_END_PLUS, rEP, L"+");
 
     bool draftOvernight = (g_draftStartMin > g_draftEndMin);
@@ -1728,7 +1814,7 @@ void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
         D2DUI::DrawRoundCard(rt, br, dr, 6.0f, D2DUI::WithAlpha(on ? D2DUI::COL_ACCENT : D2DUI::COL_SURFACE_LIGHT, (on ? 0.28f : 0.8f) * cAlpha), D2DUI::WithAlpha(on ? D2DUI::COL_ACCENT : D2DUI::COL_BORDER, cAlpha), 1.0f);
         D2DUI::DrawTextBox(rt, g_fmtCenterSmall.Get(), br, dayLabels[d], dr, D2DUI::WithAlpha(on ? D2DUI::COL_TEXT : D2DUI::COL_TEXT_MUTED, cAlpha));
     }
-    D2DUI::DrawTextBox(rt, g_fmtSmall.Get(), br, L"Bước chỉnh ±15 phút • Áp dụng cho TikTok, YouTube & Blacklist", D2D1::RectF(352.0f + ox, 248, 708.0f + ox, 270), D2DUI::WithAlpha(D2DUI::COL_TEXT_MUTED, cAlpha));
+    D2DUI::DrawTextBox(rt, g_fmtSmall.Get(), br, L"Gõ trực tiếp giờ (vd: 08:45, 1430) • Chờ 15s hoàn tác khi bật", D2D1::RectF(352.0f + ox, 248, 708.0f + ox, 270), D2DUI::WithAlpha(D2DUI::COL_TEXT_MUTED, cAlpha));
 
     // 3. Saved Schedules List
     D2D1_RECT_F listClip = D2D1::RectF(36.0f + ox, 286, 724.0f + ox, 540);
@@ -1802,7 +1888,7 @@ void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
 }
 
 void RenderTab3(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float alpha, bool canHit) {
-    bool isLocked = g_schedStatus.locked && !g_emergencyAuthorized;
+    bool isLocked = IsHardcoreLockActive();
     WCHAR bufToday[64], bufStreak[64], bufVio[64];
     int todayMin = g_stats.todayFocusSeconds / 60;
     swprintf_s(bufToday, L"⏱ Hôm nay: %d giờ %d phút", todayMin / 60, todayMin % 60);
@@ -2054,7 +2140,7 @@ void RenderMainScene(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br) {
     // Minimal Calm Header (no Panic button clutter)
     D2DUI::DrawTextBox(rt, g_fmtTitle.Get(), br, L"🎯 Focus Pro", D2D1::RectF(28, 12, 176, 44), D2DUI::COL_TEXT);
 
-    bool isSchedLock = g_schedStatus.locked && !g_emergencyAuthorized;
+    bool isSchedLock = IsHardcoreLockActive();
     D2D1_COLOR_F stCol = g_techSafeMode ? D2DUI::COL_AMBER : (isSchedLock ? D2DUI::COL_RED : (g_isFocusing ? (g_pomodoroState == PomodoroState::Break ? D2DUI::COL_ACCENT : D2DUI::COL_GREEN) : D2DUI::COL_TEXT_MUTED));
     std::wstring stText = g_techSafeMode ? L"🛠️ An toàn KT" : (isSchedLock ? L"🔒 Giờ Khóa" : (g_isFocusing ? (g_pomodoroState == PomodoroState::Break ? L"☕ Nghỉ ngơi" : L"● Tập trung") : L"🔓 Tự do"));
     D2DUI::DrawRoundCard(rt, br, D2D1::RectF(176, 16, 294, 42), 13.0f, D2DUI::WithAlpha(stCol, 0.14f), D2DUI::WithAlpha(stCol, 0.45f), 1.0f);
@@ -2121,7 +2207,15 @@ void RenderMainWindow() {
 // ================= CLICK HANDLER =================
 void HandleHitClick(int id) {
     if (id == HIT_NONE) return;
-    bool isSchedLock = g_schedStatus.locked && !g_emergencyAuthorized;
+    bool isSchedLock = IsHardcoreLockActive();
+
+    if (id == HIT_SCH_COMMIT_NOW) {
+        g_lockCommitDeadline = 0;
+        SyncBridgePolicy();
+        TriggerIslandAlert(AlertKind::Blocked, L"🔒 Đã vào Khung Giờ Khóa", g_schedStatus.activeLabel + L" • TikTok & phim AI đã khóa!", 4000);
+        WakeAnimations();
+        return;
+    }
 
     // Emergency Tier-2 Modal Actions
     if (id == HIT_EMERG_CANCEL) { g_showEmergencyOverlay = false; g_emergInputFocused = false; WakeAnimations(); return; }
@@ -2159,12 +2253,18 @@ void HandleHitClick(int id) {
 
     // Tab 2 Schedule Composer & List Actions (blocked during active lock)
     if (!isSchedLock) {
-        if (id == HIT_SCH_START_MINUS) { g_draftStartMin = (g_draftStartMin + 1440 - 15) % 1440; WakeAnimations(); return; }
-        if (id == HIT_SCH_START_PLUS)  { g_draftStartMin = (g_draftStartMin + 15) % 1440; WakeAnimations(); return; }
-        if (id == HIT_SCH_START_BOX)   { g_draftStartMin = (g_draftStartMin < 450) ? 450 : (g_draftStartMin < 480 ? 480 : (g_draftStartMin < 1350 ? 1350 : 0)); WakeAnimations(); return; }
-        if (id == HIT_SCH_END_MINUS)   { g_draftEndMin = (g_draftEndMin + 1440 - 15) % 1440; WakeAnimations(); return; }
-        if (id == HIT_SCH_END_PLUS)    { g_draftEndMin = (g_draftEndMin + 15) % 1440; WakeAnimations(); return; }
-        if (id == HIT_SCH_END_BOX)     { g_draftEndMin = (g_draftEndMin < 420) ? 420 : (g_draftEndMin < 1050 ? 1050 : (g_draftEndMin < 1290 ? 1290 : 1380)); WakeAnimations(); return; }
+        auto syncDraftTexts = []() {
+            g_draftStartText = Storage::FormatMinutesHHMM(g_draftStartMin);
+            g_draftStartCaret = (int)g_draftStartText.size();
+            g_draftEndText = Storage::FormatMinutesHHMM(g_draftEndMin);
+            g_draftEndCaret = (int)g_draftEndText.size();
+        };
+        if (id == HIT_SCH_START_MINUS) { CommitScheduleTimeInputs(); g_draftStartMin = (g_draftStartMin + 1440 - 15) % 1440; syncDraftTexts(); WakeAnimations(); return; }
+        if (id == HIT_SCH_START_PLUS)  { CommitScheduleTimeInputs(); g_draftStartMin = (g_draftStartMin + 15) % 1440; syncDraftTexts(); WakeAnimations(); return; }
+        if (id == HIT_SCH_START_BOX)   { g_draftStartFocused = true; g_draftEndFocused = false; g_draftStartCaret = (int)g_draftStartText.size(); g_draftCaretBlink = 0.5f; WakeAnimations(); return; }
+        if (id == HIT_SCH_END_MINUS)   { CommitScheduleTimeInputs(); g_draftEndMin = (g_draftEndMin + 1440 - 15) % 1440; syncDraftTexts(); WakeAnimations(); return; }
+        if (id == HIT_SCH_END_PLUS)    { CommitScheduleTimeInputs(); g_draftEndMin = (g_draftEndMin + 15) % 1440; syncDraftTexts(); WakeAnimations(); return; }
+        if (id == HIT_SCH_END_BOX)     { g_draftEndFocused = true; g_draftStartFocused = false; g_draftEndCaret = (int)g_draftEndText.size(); g_draftCaretBlink = 0.5f; WakeAnimations(); return; }
         if (id >= HIT_SCH_DAY_BASE && id < HIT_SCH_DAY_BASE + 7) {
             int bit = id - HIT_SCH_DAY_BASE;
             uint8_t next = g_draftDayMask ^ (uint8_t)(1 << bit);
@@ -2173,20 +2273,40 @@ void HandleHitClick(int id) {
             return;
         }
         if (id == HIT_SCH_ADD) {
+            CommitScheduleTimeInputs();
+            g_draftStartFocused = false;
+            g_draftEndFocused = false;
             if (g_draftDayMask == 0) g_draftDayMask = 0x7F;
+            bool wasLocked = g_schedStatus.locked;
             g_schedules.push_back({ g_draftStartMin, g_draftEndMin, g_draftDayMask, true });
             Storage::SaveSchedules(g_schedules);
+            ScheduleStatus nowSt = Storage::IsScheduleLockedNow(g_schedules);
+            if (!wasLocked && nowSt.locked) {
+                g_lockCommitDeadline = GetTickCount64() + 15000;
+            }
             SyncBridgePolicy();
             PlaySound(TEXT("SystemAsterisk"), NULL, SND_ALIAS | SND_ASYNC);
-            TriggerIslandAlert(AlertKind::SessionComplete, L"📅 Đã lưu khung giờ khóa", Storage::FormatMinutesHHMM(g_draftStartMin) + L" → " + Storage::FormatMinutesHHMM(g_draftEndMin) + L" (" + Storage::FormatDayMask(g_draftDayMask) + L")", 4000);
+            if (g_lockCommitDeadline != 0) {
+                TriggerIslandAlert(AlertKind::Motivation, L"⏳ Sắp kích hoạt Khóa cứng (15s)", L"Gạt tắt hoặc xóa ngay ở tab Giờ Khóa nếu bạn bấm nhầm.", 4500);
+            } else {
+                TriggerIslandAlert(AlertKind::SessionComplete, L"📅 Đã lưu khung giờ khóa", Storage::FormatMinutesHHMM(g_draftStartMin) + L" → " + Storage::FormatMinutesHHMM(g_draftEndMin) + L" (" + Storage::FormatDayMask(g_draftDayMask) + L")", 4000);
+            }
             WakeAnimations();
             return;
         }
         if (id >= HIT_SCH_TOGGLE_BASE && id < HIT_SCH_DEL_BASE) {
             int idx = id - HIT_SCH_TOGGLE_BASE;
             if (idx >= 0 && idx < (int)g_schedules.size()) {
+                bool wasLocked = g_schedStatus.locked;
                 g_schedules[idx].enabled = !g_schedules[idx].enabled;
                 Storage::SaveSchedules(g_schedules);
+                ScheduleStatus nowSt = Storage::IsScheduleLockedNow(g_schedules);
+                if (!wasLocked && nowSt.locked) {
+                    g_lockCommitDeadline = GetTickCount64() + 15000;
+                    TriggerIslandAlert(AlertKind::Motivation, L"⏳ Sắp kích hoạt Khóa cứng (15s)", L"Gạt tắt ngay nếu bạn bấm nhầm khung giờ.", 4500);
+                } else if (!nowSt.locked) {
+                    g_lockCommitDeadline = 0;
+                }
                 SyncBridgePolicy();
                 WakeAnimations();
             }
@@ -2512,7 +2632,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (wParam == HOTKEY_PAUSE_ID) ToggleFocus();
         else if (wParam == HOTKEY_ISLAND_ID) SetIslandDocked(!g_islandDocked);
         else if (wParam == HOTKEY_PANIC_ID) {
-            if (g_schedStatus.locked && !g_emergencyAuthorized) {
+            if (IsHardcoreLockActive()) {
                 RestoreMainWindow();
                 SwitchTab(2);
                 TriggerIslandAlert(AlertKind::Blocked, L"🔒 Đang trong Giờ Khóa cứng", L"Dùng An Toàn Kỹ Thuật hoặc Tắt Khẩn Cấp (3p + 64 ký tự) ở tab Giờ Khóa.", 5000);
@@ -2527,7 +2647,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (lParam == WM_LBUTTONUP) RestoreMainWindow();
         else if (lParam == WM_RBUTTONUP) {
             POINT pt; GetCursorPos(&pt);
-            bool isSchedLock = g_schedStatus.locked && !g_emergencyAuthorized;
+            bool isSchedLock = IsHardcoreLockActive();
             HMENU hMenu = CreatePopupMenu();
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_OPEN, L"🏠 Mở Focus Pro");
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_TOGGLE, g_isFocusing ? L"⏸ Tạm dừng (Alt+Shift+P)" : L"▶ Bắt đầu tập trung (Alt+Shift+P)");
@@ -2555,9 +2675,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         else if (id == ID_TRAY_TOGGLE) ToggleFocus();
         else if (id == ID_TRAY_ISLAND) SetIslandDocked(!g_islandDocked);
         else if (id == ID_TRAY_TECH_SAFE) ToggleTechSafeMode();
-        else if (id == ID_TRAY_AUTOSTART) { if (!(g_schedStatus.locked && g_autoStartEnabled)) ToggleAutoStart(); }
+        else if (id == ID_TRAY_AUTOSTART) { if (!(IsHardcoreLockActive() && g_autoStartEnabled)) ToggleAutoStart(); }
         else if (id == ID_TRAY_EMERGENCY) OpenEmergencyOverlay();
-        else if (id == ID_TRAY_PANIC) { if (!(g_schedStatus.locked && !g_emergencyAuthorized)) PanicEmergencyStop(); }
+        else if (id == ID_TRAY_PANIC) { if (!IsHardcoreLockActive()) PanicEmergencyStop(); }
         return 0;
     }
 
@@ -2630,10 +2750,11 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             ULONGLONG tickNow = GetTickCount64();
             if (tickNow - s_lastBridgeSync >= 1000) {
                 s_lastBridgeSync = tickNow;
-                bool prevLock = g_schedStatus.locked;
+                bool prevHard = IsHardcoreLockActive();
                 SyncBridgePolicy();
-                if (prevLock != g_schedStatus.locked) {
-                    if (g_schedStatus.locked) {
+                bool nowHard = IsHardcoreLockActive();
+                if (prevHard != nowHard) {
+                    if (nowHard) {
                         TriggerIslandAlert(AlertKind::Blocked, L"🔒 Đã vào Khung Giờ Khóa", g_schedStatus.activeLabel + L" • TikTok & phim AI đã khóa!", 4500);
                     } else {
                         TriggerIslandAlert(AlertKind::SessionComplete, L"🔓 Đã hết Khung Giờ Khóa", L"Chào mừng giờ nghỉ! Bạn có thể chỉnh lại lịch nếu cần.", 4500);
@@ -2672,7 +2793,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 bool extWorkProfile = false;
                 g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
                 bool extAlive = (lastBeatMs < 75000);
-                SafeBlocker::BlockEvaluation cur = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, g_schedStatus.locked, extAlive, extTitle, titleAgeMs, extWorkProfile);
+                SafeBlocker::BlockEvaluation cur = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, IsHardcoreLockActive(), extAlive, extTitle, titleAgeMs, extWorkProfile);
                 if (cur.matched) {
                     if (g_blocker.DispatchBlock(cur, g_settings.totalViolations + 1)) {
                         g_settings.totalViolations++;
@@ -2703,7 +2824,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
         if (found != g_hoverId) {
             g_hoverId = found;
-            if (found == HIT_INPUT_TASK_BOX || found == HIT_INPUT_KW_BOX || found == HIT_EMERG_INPUT_BOX) {
+            if (found == HIT_INPUT_TASK_BOX || found == HIT_INPUT_KW_BOX || found == HIT_EMERG_INPUT_BOX || found == HIT_SCH_START_BOX || found == HIT_SCH_END_BOX) {
                 SetCursor(LoadCursorW(NULL, IDC_IBEAM));
             } else {
                 SetCursor(LoadCursorW(NULL, (found != HIT_NONE) ? IDC_HAND : IDC_ARROW));
@@ -2731,6 +2852,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         }
 
         if (g_pressedId == HIT_INPUT_TASK_BOX) {
+            if (g_draftStartFocused || g_draftEndFocused) CommitScheduleTimeInputs();
+            g_draftStartFocused = false; g_draftEndFocused = false;
             g_inputTaskFocused = true;
             g_inputKwFocused = false;
             g_emergInputFocused = false;
@@ -2738,6 +2861,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             g_caretBlink = 0.5f;
             WakeAnimations();
         } else if (g_pressedId == HIT_INPUT_KW_BOX) {
+            if (g_draftStartFocused || g_draftEndFocused) CommitScheduleTimeInputs();
+            g_draftStartFocused = false; g_draftEndFocused = false;
             g_inputKwFocused = true;
             g_inputTaskFocused = false;
             g_emergInputFocused = false;
@@ -2745,17 +2870,36 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             g_kwCaretBlink = 0.5f;
             WakeAnimations();
         } else if (g_pressedId == HIT_EMERG_INPUT_BOX) {
+            if (g_draftStartFocused || g_draftEndFocused) CommitScheduleTimeInputs();
+            g_draftStartFocused = false; g_draftEndFocused = false;
             g_emergInputFocused = true;
             g_inputTaskFocused = false;
             g_inputKwFocused = false;
             g_emergCaret = (int)g_emergInput.size();
             g_emergCaretBlink = 0.5f;
             WakeAnimations();
+        } else if (g_pressedId == HIT_SCH_START_BOX) {
+            if (g_draftEndFocused) CommitScheduleTimeInputs();
+            g_draftStartFocused = true; g_draftEndFocused = false;
+            g_inputTaskFocused = false; g_inputKwFocused = false; g_emergInputFocused = false;
+            g_draftStartCaret = (int)g_draftStartText.size();
+            g_draftCaretBlink = 0.5f;
+            WakeAnimations();
+        } else if (g_pressedId == HIT_SCH_END_BOX) {
+            if (g_draftStartFocused) CommitScheduleTimeInputs();
+            g_draftEndFocused = true; g_draftStartFocused = false;
+            g_inputTaskFocused = false; g_inputKwFocused = false; g_emergInputFocused = false;
+            g_draftEndCaret = (int)g_draftEndText.size();
+            g_draftCaretBlink = 0.5f;
+            WakeAnimations();
         } else {
-            if (g_inputTaskFocused || g_inputKwFocused || g_emergInputFocused) {
+            if (g_inputTaskFocused || g_inputKwFocused || g_emergInputFocused || g_draftStartFocused || g_draftEndFocused) {
+                if (g_draftStartFocused || g_draftEndFocused) CommitScheduleTimeInputs();
                 g_inputTaskFocused = false;
                 g_inputKwFocused = false;
                 g_emergInputFocused = false;
+                g_draftStartFocused = false;
+                g_draftEndFocused = false;
                 WakeAnimations();
             }
         }
@@ -2827,11 +2971,49 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 WakeAnimations();
             }
             return 0;
+        } else if (g_draftStartFocused || g_draftEndFocused) {
+            std::wstring& txt = g_draftStartFocused ? g_draftStartText : g_draftEndText;
+            int& caret = g_draftStartFocused ? g_draftStartCaret : g_draftEndCaret;
+            if (ch == VK_BACK) {
+                if (!txt.empty() && caret > 0) {
+                    txt.erase(caret - 1, 1);
+                    caret--;
+                    g_draftCaretBlink = 0.5f;
+                    WakeAnimations();
+                }
+            } else if (ch == VK_RETURN) {
+                CommitScheduleTimeInputs();
+                g_draftStartFocused = false;
+                g_draftEndFocused = false;
+                WakeAnimations();
+            } else if (ch == VK_TAB) {
+                CommitScheduleTimeInputs();
+                if (g_draftStartFocused) { g_draftStartFocused = false; g_draftEndFocused = true; g_draftEndCaret = (int)g_draftEndText.size(); }
+                else { g_draftEndFocused = false; g_draftStartFocused = true; g_draftStartCaret = (int)g_draftStartText.size(); }
+                g_draftCaretBlink = 0.5f;
+                WakeAnimations();
+            } else if (((ch >= L'0' && ch <= L'9') || ch == L':') && txt.size() < 5) {
+                txt.insert(caret, 1, ch);
+                caret++;
+                g_draftCaretBlink = 0.5f;
+                WakeAnimations();
+            }
+            return 0;
         }
         break;
     }
 
     case WM_KEYDOWN: {
+        if (g_draftStartFocused || g_draftEndFocused) {
+            std::wstring& txt = g_draftStartFocused ? g_draftStartText : g_draftEndText;
+            int& caret = g_draftStartFocused ? g_draftStartCaret : g_draftEndCaret;
+            if (wParam == VK_LEFT && caret > 0) { caret--; g_draftCaretBlink = 0.5f; WakeAnimations(); return 0; }
+            if (wParam == VK_RIGHT && caret < (int)txt.size()) { caret++; g_draftCaretBlink = 0.5f; WakeAnimations(); return 0; }
+            if (wParam == VK_DELETE && caret < (int)txt.size()) { txt.erase(caret, 1); g_draftCaretBlink = 0.5f; WakeAnimations(); return 0; }
+            if (wParam == VK_HOME) { caret = 0; g_draftCaretBlink = 0.5f; WakeAnimations(); return 0; }
+            if (wParam == VK_END) { caret = (int)txt.size(); g_draftCaretBlink = 0.5f; WakeAnimations(); return 0; }
+            if (wParam == VK_ESCAPE) { CommitScheduleTimeInputs(); g_draftStartFocused = false; g_draftEndFocused = false; WakeAnimations(); return 0; }
+        }
         if (g_emergInputFocused) {
             if (wParam == VK_LEFT && g_emergCaret > 0) { g_emergCaret--; g_emergCaretBlink = 0.5f; WakeAnimations(); return 0; }
             if (wParam == VK_RIGHT && g_emergCaret < (int)g_emergInput.size()) { g_emergCaret++; g_emergCaretBlink = 0.5f; WakeAnimations(); return 0; }
@@ -2938,7 +3120,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_CLOSE: {
-        if (g_schedStatus.locked && !g_emergencyAuthorized) {
+        if (IsHardcoreLockActive()) {
             // Hardcore lock mode: clicking X hides to System Tray + Dynamic Island.
             AddTrayIcon(g_hWnd);
             if (!g_techSafeMode) SetIslandDocked(true);
@@ -3042,6 +3224,16 @@ int RunSelfTests() {
         return fail("FAIL: ExtractJsonBool true\n");
     if (LocalBridge::ExtractJsonBool("{\"workProfile\":false}", "workProfile"))
         return fail("FAIL: ExtractJsonBool false\n");
+
+    // 8. ParseHHMMInput flexible keyboard time entry
+    int pm = -1;
+    if (!ParseHHMMInput(L"08:45", pm) || pm != 8 * 60 + 45) return fail("FAIL: ParseHHMMInput 08:45\n");
+    if (!ParseHHMMInput(L"8:05", pm) || pm != 8 * 60 + 5) return fail("FAIL: ParseHHMMInput 8:05\n");
+    if (!ParseHHMMInput(L"1430", pm) || pm != 14 * 60 + 30) return fail("FAIL: ParseHHMMInput 1430\n");
+    if (!ParseHHMMInput(L"845", pm) || pm != 8 * 60 + 45) return fail("FAIL: ParseHHMMInput 845\n");
+    if (!ParseHHMMInput(L"14", pm) || pm != 14 * 60) return fail("FAIL: ParseHHMMInput 14\n");
+    if (ParseHHMMInput(L"25:00", pm) || ParseHHMMInput(L"12:99", pm) || ParseHHMMInput(L"abc", pm))
+        return fail("FAIL: ParseHHMMInput should reject invalid input\n");
 
     // 5. Tier-1 hard block keywords
     std::wstring matched;
