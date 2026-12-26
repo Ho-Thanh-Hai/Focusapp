@@ -1,7 +1,7 @@
 // Background service worker: syncs Focus Pro policy every 1.5s & falls back to cached schedule offline.
 importScripts('schedule_logic.js');
 
-const BRIDGE_URL = 'http://127.0.0.1:49215/heartbeat';
+const BRIDGE_URL = 'http://127.0.0.1:38471/heartbeat';
 const POLL_MS = 1500;
 const DEFAULT_POLICY = {
   locked: false,
@@ -126,10 +126,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-chrome.alarms.create('focus-shield-sync', { periodInMinutes: 1 });
+chrome.alarms.create('focus-shield-sync', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'focus-shield-sync') syncOnce();
 });
+chrome.runtime.onStartup.addListener(() => syncOnce());
+chrome.runtime.onInstalled.addListener(() => syncOnce());
 
 syncOnce();
 setInterval(() => { syncOnce(); }, POLL_MS);

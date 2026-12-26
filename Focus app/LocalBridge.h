@@ -16,7 +16,7 @@
 
 namespace LocalBridge {
 
-constexpr unsigned short BRIDGE_PORT = 49215;
+constexpr unsigned short BRIDGE_PORT = 38471;
 
 inline std::string JsonEscapeUtf8(const std::string& in) {
     std::string out;
@@ -174,6 +174,8 @@ public:
         addr.sin_port = htons(BRIDGE_PORT);
 
         if (bind(ls, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR || listen(ls, 8) == SOCKET_ERROR) {
+            int err = WSAGetLastError();
+            Storage::LogEvent(L"LOCALBRIDGE ERROR", L"Khong the mo cong " + std::to_wstring(BRIDGE_PORT) + L" (WSAError=" + std::to_wstring(err) + L")");
             closesocket(ls);
             Shutdown();
             return false;

@@ -10,7 +10,7 @@ const { isYouTubeStudioUrl, classifyTikTokUrl, classifyFacebookUrl } = require(p
 // 1. Validate manifest.json
 const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
 assert.equal(manifest.manifest_version, 3);
-assert.ok(manifest.host_permissions.includes('http://127.0.0.1:49215/*'));
+assert.ok(manifest.host_permissions.includes('http://127.0.0.1:38471/*'));
 
 // 2. Schedule parity tests (exact match with C++ RunSelfTests)
 const daySlots = [{ startMin: 7 * 60 + 30, endMin: 11 * 60 + 30, dayMask: 0x1f, enabled: true }];

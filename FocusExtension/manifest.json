@@ -8,7 +8,7 @@
     "*://*.youtube.com/*",
     "*://*.tiktok.com/*",
     "*://*.facebook.com/*",
-    "http://127.0.0.1:49215/*"
+    "http://127.0.0.1:38471/*"
   ],
   "background": {
     "service_worker": "background.js"

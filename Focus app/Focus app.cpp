@@ -829,7 +829,7 @@ void EvaluateDistractionNow() {
     std::wstring extTitle;
     bool extWorkProfile = false;
     g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
-    bool extAlive = (lastBeatMs < 5500);
+    bool extAlive = (lastBeatMs < 75000);
 
     SafeBlocker::BlockEvaluation ev = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, inSched, extAlive, extTitle, titleAgeMs, extWorkProfile);
     if (!ev.matched) {
@@ -1669,7 +1669,7 @@ void RenderTab2(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, float ox, float
     std::wstring extTitle;
     bool extWorkProfile = false;
     g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
-    bool extOk = (lastBeatMs < 5500);
+    bool extOk = (lastBeatMs < 75000);
     D2D1_RECT_F extBadge = D2D1::RectF(534.0f + ox, 126, 708.0f + ox, 154);
     D2D1_COLOR_F eCol = extOk ? D2DUI::COL_GREEN : D2DUI::COL_AMBER;
     D2DUI::DrawRoundCard(rt, br, extBadge, 14.0f, D2DUI::WithAlpha(eCol, 0.14f * alpha), D2DUI::WithAlpha(eCol, 0.5f * alpha), 1.0f);
@@ -2671,7 +2671,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 std::wstring extTitle;
                 bool extWorkProfile = false;
                 g_bridge.GetExtensionHealth(lastBeatMs, extTitle, titleAgeMs, extWorkProfile);
-                bool extAlive = (lastBeatMs < 5500);
+                bool extAlive = (lastBeatMs < 75000);
                 SafeBlocker::BlockEvaluation cur = g_blocker.EvaluateForegroundWindow(g_hWnd, g_hIslandWnd, g_schedStatus.locked, extAlive, extTitle, titleAgeMs, extWorkProfile);
                 if (cur.matched) {
                     if (g_blocker.DispatchBlock(cur, g_settings.totalViolations + 1)) {
