@@ -2277,11 +2277,10 @@ void HandleHitClick(int id) {
             g_draftStartFocused = false;
             g_draftEndFocused = false;
             if (g_draftDayMask == 0) g_draftDayMask = 0x7F;
-            bool wasLocked = g_schedStatus.locked;
             g_schedules.push_back({ g_draftStartMin, g_draftEndMin, g_draftDayMask, true });
             Storage::SaveSchedules(g_schedules);
             ScheduleStatus nowSt = Storage::IsScheduleLockedNow(g_schedules);
-            if (!wasLocked && nowSt.locked) {
+            if (!IsHardcoreLockActive() && nowSt.locked) {
                 g_lockCommitDeadline = GetTickCount64() + 15000;
             }
             SyncBridgePolicy();
@@ -2297,15 +2296,15 @@ void HandleHitClick(int id) {
         if (id >= HIT_SCH_TOGGLE_BASE && id < HIT_SCH_DEL_BASE) {
             int idx = id - HIT_SCH_TOGGLE_BASE;
             if (idx >= 0 && idx < (int)g_schedules.size()) {
-                bool wasLocked = g_schedStatus.locked;
                 g_schedules[idx].enabled = !g_schedules[idx].enabled;
                 Storage::SaveSchedules(g_schedules);
                 ScheduleStatus nowSt = Storage::IsScheduleLockedNow(g_schedules);
-                if (!wasLocked && nowSt.locked) {
+                if (!IsHardcoreLockActive() && nowSt.locked) {
                     g_lockCommitDeadline = GetTickCount64() + 15000;
                     TriggerIslandAlert(AlertKind::Motivation, L"⏳ Sắp kích hoạt Khóa cứng (15s)", L"Gạt tắt ngay nếu bạn bấm nhầm khung giờ.", 4500);
                 } else if (!nowSt.locked) {
                     g_lockCommitDeadline = 0;
+                    if (g_islandAlertActive && g_alertKind == AlertKind::Motivation) g_islandAlertActive = false;
                 }
                 SyncBridgePolicy();
                 WakeAnimations();
@@ -2318,6 +2317,7 @@ void HandleHitClick(int id) {
                 g_schedules.erase(g_schedules.begin() + idx);
                 Storage::SaveSchedules(g_schedules);
                 SyncBridgePolicy();
+                if (!g_schedStatus.locked && g_islandAlertActive && g_alertKind == AlertKind::Motivation) g_islandAlertActive = false;
                 WakeAnimations();
             }
             return;
