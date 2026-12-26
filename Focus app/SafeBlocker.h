@@ -475,15 +475,22 @@ private:
             if (task.isBrowser) {
                 ULONGLONG now = GetTickCount64();
                 auto& guard = m_ctrlWGuard[task.targetHwnd];
-                if (now - guard.windowStart > 8000) {
+                if (now < guard.cooldownUntil) {
+                    continue; // Đang tạm nghỉ 5s cho tab bị kẹt để người dùng kịp đổi sang tab khác
+                }
+                if (task.windowTitle != guard.lastTitle || (now - guard.windowStart) > 6000) {
+                    guard.lastTitle = task.windowTitle;
                     guard.windowStart = now;
                     guard.count = 0;
                 }
                 guard.count++;
-                // Chống kẹt phím khi trình duyệt treo: quá 3 lần Ctrl+W / 8s thì thu nhỏ thay vì gửi phím tiếp
                 if (guard.count >= 3) {
-                    if (IsWindow(task.targetHwnd)) ShowWindow(task.targetHwnd, SW_MINIMIZE);
-                } else {
+                    // Tuyệt đối không SW_MINIMIZE cả trình duyệt: chỉ tạm ngưng Ctrl+W 5s cho tab kẹt này
+                    guard.cooldownUntil = now + 5000;
+                    guard.count = 0;
+                    continue;
+                }
+                if (GetForegroundWindow() == task.targetHwnd) {
                     SendSafeCtrlW();
                 }
                 if (m_ctrlWGuard.size() > 64) m_ctrlWGuard.clear();
@@ -497,7 +504,9 @@ private:
     }
 
     struct CtrlWGuardEntry {
+        std::wstring lastTitle;
         ULONGLONG windowStart = 0;
+        ULONGLONG cooldownUntil = 0;
         int count = 0;
     };
 
